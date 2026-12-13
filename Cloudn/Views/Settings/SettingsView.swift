@@ -27,6 +27,10 @@ struct SettingsView: View {
                             ForEach(SpeedLimitOption.allCases) { Text($0.title).tag($0.rawValue) }
                         }
                         NavigationLink("连接数（按平台）") { PlatformConnectionsView() }
+                        Picker("删除操作", selection: $settings.deleteWithFile) {
+                            Text("删除任务和文件").tag(true)
+                            Text("仅删除记录").tag(false)
+                        }
                         Toggle("下载完成后保存到相册", isOn: $settings.autoSaveToPhotos)
                         Toggle("下载完成通知", isOn: $settings.notifyOnFinish)
                         Toggle("锁屏与灵动岛显示进度", isOn: $settings.liveActivity)

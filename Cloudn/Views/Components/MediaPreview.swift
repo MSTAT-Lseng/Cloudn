@@ -32,7 +32,9 @@ struct MediaPreviewView: View {
     /// 图集当前页
     @State private var page = ""
     @State private var chromeVisible = true
+    @State private var chromeTick = 0
     @State private var statusTask: Task<Void, Never>?
+    @State private var rotationGuard = RotationResetGuard()
 
     private var pages: [MediaPreviewItem.GalleryImage] {
         item.gallery.isEmpty ? [.init(url: item.url, headers: item.headers, title: item.title)] : item.gallery
@@ -45,14 +47,24 @@ struct MediaPreviewView: View {
         return "\(pageIndex + 1) / \(pages.count)"
     }
 
+    private func close() {
+        ScreenRotation.reset()
+        dismiss()
+    }
+
     private var dismissDrag: DismissDrag {
         DismissDrag(onChange: { dragY = $0 }, onEnd: { distance, velocity in
             if DismissDrag.shouldDismiss(distance, velocity) {
-                dismiss()
+                close()
             } else {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragY = 0 }
             }
         })
+    }
+
+    private struct AutoHideTrigger: Equatable {
+        let visible: Bool
+        let tick: Int
     }
 
     var body: some View {
@@ -65,11 +77,15 @@ struct MediaPreviewView: View {
         }
         .background(Color.black.opacity(DismissDrag.backdrop(dragY)).ignoresSafeArea())
         .statusBarHidden(!chromeVisible)
-        .task(id: chromeVisible) {
+        .task(id: AutoHideTrigger(visible: chromeVisible, tick: chromeTick)) {
             guard chromeVisible, item.kind == .video else { return }
-            try? await Task.sleep(for: .seconds(3))
-            guard !Task.isCancelled, (player?.rate ?? 0) > 0 else { return }
-            chromeVisible = false
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                guard !Task.isCancelled, chromeVisible else { return }
+                if ScreenRotation.hasModalAbovePreview { continue }
+                if (player?.rate ?? 0) > 0 { chromeVisible = false }
+                return
+            }
         }
         .preferredColorScheme(.dark)
         .presentationBackground(.clear)
@@ -89,7 +105,7 @@ struct MediaPreviewView: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            Button { dismiss() } label: { IconView(.close, size: 15) }
+            Button { close() } label: { IconView(.close, size: 15) }
                 .buttonStyle(PreviewBarButtonStyle(dark: true))
                 .accessibilityLabel("关闭")
             Text(title)
@@ -100,7 +116,7 @@ struct MediaPreviewView: View {
                 .contentTransition(.numericText())
                 .frame(maxWidth: .infinity)
             if item.kind == .video {
-                RotateButton()
+                RotateButton { chromeTick += 1 }
             } else {
                 // 与左侧按钮等宽，标题保持居中
                 Color.clear.frame(width: 38, height: 38)
@@ -116,6 +132,7 @@ struct MediaPreviewView: View {
         }
         .opacity(dragY > 0 || !chromeVisible ? 0 : 1)
         .allowsHitTesting(chromeVisible && dragY == 0)
+        .accessibilityHidden(!chromeVisible || dragY > 0)
         .animation(.easeInOut(duration: 0.2), value: chromeVisible)
     }
 

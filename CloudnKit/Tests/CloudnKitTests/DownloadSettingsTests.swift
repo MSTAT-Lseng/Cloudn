@@ -27,6 +27,9 @@ final class DownloadSettingsTests: XCTestCase {
         XCTAssertEqual(d.connections(for: "115 网盘"), 2)
         XCTAssertEqual(DownloadSettings(connectionsPerTask: 1).connections(for: "115 网盘"), 1)
         XCTAssertEqual(DownloadSettings(connectionsPerTask: 8, connectionsBySource: ["115 网盘": 6]).connections(for: "115 网盘"), 6)
+        XCTAssertEqual(DownloadSettings(connectionsPerTask: 8, connectionsBySource: ["直链": 16]).connections(for: "直链"), 16)
+        XCTAssertEqual(DownloadSettings(connectionsPerTask: 8, connectionsBySource: ["直链": 32]).connections(for: "直链"), 32)
+        XCTAssertEqual(RangeTransfer.makeChunks(total: 128 * 1024 * 1024, ranged: true, connections: 32).count, 32)
     }
 
     func testResolverOptions() {

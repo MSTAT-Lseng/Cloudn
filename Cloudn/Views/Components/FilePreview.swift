@@ -33,6 +33,12 @@ struct FilePreviewView: View {
     @State private var imageFailed = false
     /// 正在把转好的 MP4 存进下载（防止连点存出好几份）
     @State private var savingConverted = false
+    /// 系统分享面板（由 UIKit 直接弹出，避免顶栏自动隐藏时被 SwiftUI 一并收起）
+    @State private var sharing = false
+    /// 顶栏交互计数：点过横屏等按钮后重新算 3 秒自动隐藏
+    @State private var chromeTick = 0
+    /// 预览销毁时兜底恢复屏幕方向
+    @State private var rotationGuard = RotationResetGuard()
 
     enum Mode { case player, image, text, document, unsupported }
 
@@ -61,11 +67,14 @@ struct FilePreviewView: View {
             // 下拉时背景逐渐透明，露出下面的页面
             (immersive ? Color.black.opacity(DismissDrag.backdrop(dragY)) : Color.paper).ignoresSafeArea()
             if immersive {
-                // 图片 / 视频铺满全屏，操作栏浮在画面上：轻点切换，播放中几秒后自动隐藏（不再把画面往下挤）
+                // 图片 / 视频铺满全屏，操作栏浮在画面上：轻点切换，播放中几秒后自动隐藏（只改透明度、不卸载视图，避免触发按钮销毁或收起弹窗）
                 content.dismissDragEffect(dragY)
-                if chromeVisible && dragY == 0 { topBar.transition(.opacity) }
+                topBar
+                    .opacity(dragY > 0 || !chromeVisible ? 0 : 1)
+                    .allowsHitTesting(chromeVisible && dragY == 0)
+                    .accessibilityHidden(!chromeVisible || dragY > 0)
             } else {
-                // 播放器顶部有它自己的画中画 / 音量按钮，操作栏放在画面之外，不叠在一起
+                // 文档 / 文本页面：操作栏常驻在内容上方
                 VStack(spacing: 0) {
                     topBar.opacity(dragY > 0 ? 0 : 1)
                     content.frame(maxHeight: .infinity).dismissDragEffect(dragY)
@@ -73,7 +82,7 @@ struct FilePreviewView: View {
             }
         }
         .statusBarHidden(immersive && !chromeVisible)
-        .task(id: chromeVisible) { await autoHideChrome() }
+        .task(id: AutoHideTrigger(visible: chromeVisible, video: isVideo, sharing: sharing, tick: chromeTick)) { await autoHideChrome() }
         .animation(.easeInOut(duration: 0.2), value: chromeVisible)
         .preferredColorScheme(immersive ? .dark : nil)
         .presentationBackground(.clear)
@@ -89,20 +98,36 @@ struct FilePreviewView: View {
         }
     }
 
+    private struct AutoHideTrigger: Equatable {
+        let visible: Bool
+        let video: Bool
+        let sharing: Bool
+        let tick: Int
+    }
+
     private var isVideo: Bool { mode == .player && FileNames.kind(of: url.lastPathComponent) != .audio }
 
-    /// 视频播放中，操作栏显示 3 秒后自动隐藏（跟系统播放控件的节奏一致）
+    /// 视频播放中，操作栏显示 3 秒后自动隐藏（跟系统播放控件的节奏一致）；有分享面板等弹窗时不隐藏
     private func autoHideChrome() async {
-        guard chromeVisible, isVideo else { return }
-        try? await Task.sleep(for: .seconds(3))
-        guard !Task.isCancelled, (player?.rate ?? 0) > 0 else { return }
-        chromeVisible = false
+        guard chromeVisible, isVideo, !sharing else { return }
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, chromeVisible, !sharing else { return }
+            if ScreenRotation.hasModalAbovePreview { continue }
+            if (player?.rate ?? 0) > 0 { chromeVisible = false }
+            return
+        }
+    }
+
+    private func close() {
+        ScreenRotation.reset()
+        dismiss()
     }
 
     private var dismissDrag: DismissDrag {
         DismissDrag(onChange: { dragY = $0 }, onEnd: { distance, velocity in
             if DismissDrag.shouldDismiss(distance, velocity) {
-                dismiss()
+                close()
             } else {
                 withAnimation(.spring(response: 0.3, dampingFraction: 0.85)) { dragY = 0 }
             }
@@ -143,7 +168,7 @@ struct FilePreviewView: View {
 
     private var topBar: some View {
         HStack(spacing: 10) {
-            Button { dismiss() } label: { IconView(.close, size: 15) }
+            Button { close() } label: { IconView(.close, size: 15) }
                 .buttonStyle(PreviewBarButtonStyle(dark: immersive))
                 .accessibilityLabel("关闭")
             VStack(spacing: 2) {
@@ -158,7 +183,7 @@ struct FilePreviewView: View {
             .foregroundStyle(immersive ? Color.white : Color.ink)
             .frame(maxWidth: .infinity)
             if mode == .player, FileNames.kind(of: url.lastPathComponent) == .video {
-                RotateButton()
+                RotateButton { chromeTick += 1 }
             }
             // 保存到相册放在顶栏上（以前在「…」里），预览完直接存
             if MediaTools.canSaveToPhotos(url) {
@@ -166,9 +191,10 @@ struct FilePreviewView: View {
                     .buttonStyle(PreviewBarButtonStyle(dark: immersive))
                     .accessibilityLabel("保存到相册")
             }
-            ShareLink(item: url) { IconView(.share, size: 16) }
+            Button { sharing = true } label: { IconView(.share, size: 16) }
                 .buttonStyle(PreviewBarButtonStyle(dark: immersive))
                 .accessibilityLabel("分享")
+                .activitySheet(isPresented: $sharing, item: url)
             Menu {
                 if converted != nil {
                     Button { saveConverted() } label: { Label("转换后的 MP4 加入下载", glyph: .download) }
@@ -187,8 +213,9 @@ struct FilePreviewView: View {
             if immersive {
                 LinearGradient(colors: [.black.opacity(0.65), .black.opacity(0)], startPoint: .top, endPoint: .bottom)
                     .ignoresSafeArea(edges: .top)
+                    .allowsHitTesting(false)
             } else {
-                (immersive ? Color.black : Color.paper).ignoresSafeArea(edges: .top)
+                Color.paper.ignoresSafeArea(edges: .top)
             }
         }
     }
@@ -618,31 +645,78 @@ struct QuickLookContent: UIViewControllerRepresentable {
     }
 }
 
-// MARK: - 横屏
+// MARK: - 横屏与系统分享
 
-/// 视频横屏：锁定了竖屏也能切过去；关闭预览时转回竖屏
+/// 视频横屏：锁定了竖屏也能切过去，并同步锁定支持的方向（防止工具栏隐藏或手持竖屏时被系统转回竖屏）；关闭预览时转回竖屏
 @MainActor
 enum ScreenRotation {
+    private(set) static var locked: UIInterfaceOrientationMask?
+
     private static var scene: UIWindowScene? {
-        UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        return scenes.first { $0.activationState == .foregroundActive }
+            ?? scenes.first { $0.activationState == .foregroundInactive }
     }
 
     static var isLandscape: Bool { scene?.effectiveGeometry.interfaceOrientation.isLandscape ?? false }
 
+    /// 预览全屏层之上是否还弹出了系统分享面板或提示框
+    static var hasModalAbovePreview: Bool {
+        guard let root = scene?.windows.first(where: { $0.isKeyWindow })?.rootViewController
+                ?? scene?.windows.first(where: { $0.isUserInteractionEnabled })?.rootViewController else { return false }
+        guard let preview = root.presentedViewController, !preview.isBeingDismissed else { return false }
+        if let modal = preview.presentedViewController, !modal.isBeingDismissed { return true }
+        return false
+    }
+
     static func set(landscape: Bool) {
+        locked = landscape ? .landscape : .portrait
+        notifySupportedOrientationsChanged()
         scene?.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait)) { _ in }
+    }
+
+    static func reset() {
+        guard locked != nil else { return }
+        let wasLandscape = locked == .landscape
+        locked = nil
+        notifySupportedOrientationsChanged()
+        if wasLandscape {
+            scene?.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait)) { _ in }
+        }
+    }
+
+    private static func notifySupportedOrientationsChanged() {
+        guard let scene else { return }
+        for window in scene.windows {
+            var controller = window.rootViewController
+            controller?.setNeedsUpdateOfSupportedInterfaceOrientations()
+            while let presented = controller?.presentedViewController {
+                presented.setNeedsUpdateOfSupportedInterfaceOrientations()
+                controller = presented
+            }
+        }
     }
 }
 
-/// 预览顶栏的「横屏 / 竖屏」切换；离开预览时如果是它转的横屏，就转回来
+/// 绑定在预览视图 @State 上的守卫：只有预览真正销毁时才兜底恢复竖屏，顶栏自动隐藏或弹出子页面不会误触发
+final class RotationResetGuard {
+    deinit {
+        Task { @MainActor in ScreenRotation.reset() }
+    }
+}
+
+/// 预览顶栏的「横屏 / 竖屏」切换；方向恢复由预览页关闭时统一处理，不挂在按钮自身的 onDisappear 上
 struct RotateButton: View {
     var dark = true
+    var onToggle: () -> Void = {}
     @State private var landscape = false
 
     var body: some View {
         Button {
-            landscape.toggle()
-            ScreenRotation.set(landscape: landscape)
+            let next = !ScreenRotation.isLandscape
+            landscape = next
+            ScreenRotation.set(landscape: next)
+            onToggle()
         } label: {
             Image(systemName: landscape ? "rectangle.portrait.rotate" : "rectangle.landscape.rotate")
                 .font(.system(size: 15, weight: .medium))
@@ -650,7 +724,77 @@ struct RotateButton: View {
         .buttonStyle(PreviewBarButtonStyle(dark: dark))
         .accessibilityLabel(landscape ? "竖屏" : "横屏")
         .onAppear { landscape = ScreenRotation.isLandscape }
-        .onDisappear { if landscape { ScreenRotation.set(landscape: false) } }
+        .onReceive(NotificationCenter.default.publisher(for: UIDevice.orientationDidChangeNotification)) { _ in
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(100))
+                landscape = ScreenRotation.isLandscape
+            }
+        }
+    }
+}
+
+/// 由 UIKit 直接弹出系统分享面板（UIActivityViewController），生命周期独立于顶栏显隐
+private struct ActivitySheetPresenter: UIViewControllerRepresentable {
+    @Binding var isPresented: Bool
+    let item: Any
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIViewController(context: Context) -> UIViewController { UIViewController() }
+
+    func updateUIViewController(_ host: UIViewController, context: Context) {
+        let coordinator = context.coordinator
+        coordinator.parent = self
+        guard isPresented, !coordinator.presenting else { return }
+        coordinator.presenting = true
+        let shareItem = item
+        DispatchQueue.main.async { [weak coordinator, weak host] in
+            guard let coordinator, let host, coordinator.parent.isPresented, let top = Self.topController(from: host) else {
+                coordinator?.finish()
+                return
+            }
+            let activity = UIActivityViewController(activityItems: [shareItem], applicationActivities: nil)
+            activity.completionWithItemsHandler = { [weak coordinator] _, _, _, _ in
+                coordinator?.finish()
+            }
+            if let popover = activity.popoverPresentationController {
+                popover.sourceView = host.view
+                popover.sourceRect = host.view.bounds
+            }
+            activity.presentationController?.delegate = coordinator
+            top.present(activity, animated: true)
+        }
+    }
+
+    private static func topController(from host: UIViewController) -> UIViewController? {
+        var top = host.view.window?.rootViewController
+        while let next = top?.presentedViewController, !next.isBeingDismissed { top = next }
+        return top
+    }
+
+    final class Coordinator: NSObject, UIAdaptivePresentationControllerDelegate {
+        var parent: ActivitySheetPresenter
+        var presenting = false
+
+        init(_ parent: ActivitySheetPresenter) { self.parent = parent }
+
+        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
+            finish()
+        }
+
+        func finish() {
+            presenting = false
+            if parent.isPresented { parent.isPresented = false }
+        }
+    }
+}
+
+private extension View {
+    func activitySheet(isPresented: Binding<Bool>, item: Any) -> some View {
+        background(
+            ActivitySheetPresenter(isPresented: isPresented, item: item)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        )
     }
 }
 

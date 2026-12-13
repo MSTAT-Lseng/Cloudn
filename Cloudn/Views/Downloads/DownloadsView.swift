@@ -6,12 +6,11 @@ import UIKit
 struct DownloadsView: View {
     @Environment(AppModel.self) private var app
     @State private var filter: Filter = .all
-    @State private var previewURL: URL?
+    @State private var preview: IdentifiedURL?
     @State private var selecting = false
     /// 要导出到「文件」App 的文件（非空时弹出系统导出界面）
     @State private var exportURLs: [URL] = []
     @State private var selection = Set<UUID>()
-    @State private var deleting: DownloadItem?
     @State private var confirmClear = false
     @State private var refreshing = Set<UUID>()
     /// 速度曲线的采样单独放在一个可观察对象里：只有汇总卡片读它，每秒采样不会让整个列表重绘
@@ -91,17 +90,8 @@ struct DownloadsView: View {
             if let save { Button(save.label, action: save.action) }
         }
         .contextMenu { menu(item) }
-        .rowDialog(item.displayName, isPresented: presenting($deleting) { $0.id == item.id }) {
-            if item.status == .completed {
-                Button("删除任务和文件", role: .destructive) { app.downloads.remove(item, deleteFile: true) }
-                Button("仅删除记录") { app.downloads.remove(item, deleteFile: false) }
-            } else {
-                Button("删除任务", role: .destructive) { app.downloads.remove(item, deleteFile: true) }
-            }
-        }
-        // 不用 destructive 角色：那会让列表立刻播放「删除这一行」的动画，确认框随行一起消失、行又弹回来和别的卡片重叠
         .modifier(SwipeAction(edge: .trailing, action: selecting ? nil : SwipeAction.Item(title: "删除", glyph: .trash, tint: Color.swipeDestructive) {
-            deleting = item
+            app.downloads.remove(item, deleteFile: app.settings.deleteWithFile)
         }))
         .modifier(SwipeAction(edge: .leading, action: selecting ? nil : leadingAction(item)))
         .listRowInsets(EdgeInsets(top: 4, leading: 16 + inset, bottom: 4, trailing: 16))
@@ -185,9 +175,8 @@ struct DownloadsView: View {
             Label("全部继续", glyph: .play)
         }
         Button { app.downloads.pause(members.filter(\.status.isActive)) } label: { Label("全部暂停", glyph: .pause) }
-        Menu {
-            Button("删除任务和文件", role: .destructive) { app.downloads.remove(members, deleteFile: true) }
-            Button("仅删除记录") { app.downloads.remove(members, deleteFile: false) }
+        Button(role: .destructive) {
+            app.downloads.remove(members, deleteFile: app.settings.deleteWithFile)
         } label: { Label("删除这一组", glyph: .trash) }
     }
 
@@ -278,7 +267,7 @@ struct DownloadsView: View {
             }
             .sensoryFeedback(.selection, trigger: selection)
             .task { await speed.run(app.downloads) }
-            .fullScreenCover(item: Binding(get: { previewURL.map(IdentifiedURL.init) }, set: { previewURL = $0?.url })) { item in
+            .fullScreenCover(item: $preview) { item in
                 FilePreviewView(url: item.url)
             }
             .sheet(item: $debugging) { item in
@@ -318,9 +307,8 @@ struct DownloadsView: View {
                     .buttonStyle(CircleIconButtonStyle(size: 40))
                     .accessibilityLabel("暂停所选")
             }
-            Menu {
-                Button("删除任务和文件", role: .destructive) { removeSelected(deleteFiles: true) }
-                Button("仅删除记录") { removeSelected(deleteFiles: false) }
+            Button {
+                removeSelected()
             } label: {
                 HStack(spacing: 6) { Image(icon: .trash); Text("删除") }
                     .font(.subheadline.weight(.semibold))
@@ -347,9 +335,9 @@ struct DownloadsView: View {
         }
     }
 
-    private func removeSelected(deleteFiles: Bool) {
+    private func removeSelected() {
         let chosen = app.downloads.items.filter { selection.contains($0.id) }
-        app.downloads.remove(chosen, deleteFile: deleteFiles)
+        app.downloads.remove(chosen, deleteFile: app.settings.deleteWithFile)
         app.show("已删除 \(chosen.count) 个任务")
         withAnimation(.snappy(duration: 0.25)) {
             selection = []
@@ -421,7 +409,7 @@ struct DownloadsView: View {
                 app.show("找不到文件，可能已被移动或删除", error: true)
                 return
             }
-            if url.hasDirectoryPath || Self.isDirectory(url) { Self.revealInFiles(url) } else { previewURL = url }
+            if url.hasDirectoryPath || Self.isDirectory(url) { Self.revealInFiles(url) } else { preview = IdentifiedURL(url: url) }
         case .running, .queued: app.downloads.pause(item)
         case .failed where item.needsFreshLink: refresh(item)
         case .paused, .failed: app.downloads.resume(item)
@@ -437,7 +425,7 @@ struct DownloadsView: View {
             if facts.isDirectory {
                 Button { Self.revealInFiles(url) } label: { Label("在「文件」中查看", glyph: .folder) }
             } else {
-                Button { previewURL = url } label: { Label("打开", glyph: .eye) }
+                Button { preview = IdentifiedURL(url: url) } label: { Label("打开", glyph: .eye) }
             }
             ShareLink(item: url) { Label("分享 / 保存到「文件」", glyph: .share) }
             if facts.canSaveToPhotos {
@@ -461,14 +449,8 @@ struct DownloadsView: View {
             Label("复制下载地址", glyph: .link)
         }
         Button { debugging = item } label: { Label("调试信息", glyph: .doc) }
-        // 删除放在二级菜单里：选中具体方式就是确认，不再额外弹确认框
-        Menu {
-            if item.status == .completed {
-                Button("删除任务和文件", role: .destructive) { app.downloads.remove(item, deleteFile: true) }
-                Button("仅删除记录") { app.downloads.remove(item, deleteFile: false) }
-            } else {
-                Button("删除任务", role: .destructive) { app.downloads.remove(item, deleteFile: true) }
-            }
+        Button(role: .destructive) {
+            app.downloads.remove(item, deleteFile: app.settings.deleteWithFile)
         } label: { Label("删除", glyph: .trash) }
     }
 

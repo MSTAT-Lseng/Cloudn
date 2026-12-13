@@ -15,8 +15,14 @@ enum SpeedLimitOption: Int, CaseIterable, Identifiable {
 struct PlatformConnectionsView: View {
     @Environment(AppModel.self) private var app
 
+    static let directSource = "直链"
+
     private var sources: [String] {
-        SharePlatform.allCases.map(\.displayName) + VideoPlatform.allCases.map(\.displayName) + ["GitHub", "直链"]
+        SharePlatform.allCases.map(\.displayName) + VideoPlatform.allCases.map(\.displayName) + ["GitHub", Self.directSource]
+    }
+
+    static func options(for source: String) -> [Int] {
+        source == directSource ? Array(1...16) + [32] : Array(1...16)
     }
 
     var body: some View {
@@ -26,7 +32,7 @@ struct PlatformConnectionsView: View {
                     ForEach(sources, id: \.self) { source in
                         Picker(source, selection: binding(source)) {
                             Text("默认（\(DownloadSettings().connections(for: source))）").tag(0)
-                            ForEach(1...16, id: \.self) { Text("\($0)").tag($0) }
+                            ForEach(Self.options(for: source), id: \.self) { Text("\($0)").tag($0) }
                         }
                     }
                 } footer: {

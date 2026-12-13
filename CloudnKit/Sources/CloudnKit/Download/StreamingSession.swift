@@ -42,7 +42,7 @@ final class StreamingSession: NSObject, URLSessionDataDelegate, @unchecked Senda
             let config = HTTPClient.makeConfiguration()
             config.timeoutIntervalForRequest = 60
             config.timeoutIntervalForResource = 7 * 24 * 3600
-            config.httpMaximumConnectionsPerHost = 64
+            config.httpMaximumConnectionsPerHost = 160
             let queue = OperationQueue()
             queue.maxConcurrentOperationCount = 1
             return URLSession(configuration: config, delegate: self, delegateQueue: queue)

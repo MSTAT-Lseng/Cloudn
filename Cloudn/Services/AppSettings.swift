@@ -44,6 +44,10 @@ final class AppSettings {
     var autoSaveToPhotos: Bool {
         didSet { defaults.set(autoSaveToPhotos, forKey: "autoSaveToPhotos") }
     }
+    /// 下载页删除操作：true 为删除任务和文件（默认），false 为仅删除记录
+    var deleteWithFile: Bool {
+        didSet { defaults.set(deleteWithFile, forKey: "deleteWithFile") }
+    }
     /// 锁屏与灵动岛显示下载进度（实时活动）
     var liveActivity: Bool {
         didSet { defaults.set(liveActivity, forKey: "liveActivity") }
@@ -143,6 +147,7 @@ final class AppSettings {
             "maxConcurrentTasks": 3,
             "clipboardHint": true,
             "autoSaveToPhotos": false,
+            "deleteWithFile": true,
             "notifyOnFinish": true,
             "retryCount": 3,
             "speedLimitKB": 0,
@@ -160,6 +165,7 @@ final class AppSettings {
         exportFolderBookmark = defaults.data(forKey: "exportFolderBookmark")
         clipboardHint = defaults.bool(forKey: "clipboardHint")
         autoSaveToPhotos = defaults.bool(forKey: "autoSaveToPhotos")
+        deleteWithFile = defaults.bool(forKey: "deleteWithFile")
         notifyOnFinish = defaults.bool(forKey: "notifyOnFinish")
         liveActivity = defaults.bool(forKey: "liveActivity")
         acceptedNotice = defaults.bool(forKey: "acceptedNotice")
